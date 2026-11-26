@@ -37,3 +37,8 @@ pgdata/
 tfplan
 crash.log
 infra/.build/
+
+# --- terraform ---
+**/.terraform/
+*.tfstate
+*.tfstate.*

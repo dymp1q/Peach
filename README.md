@@ -173,3 +173,55 @@ make infra-output       # user pool, client, queue, parser URL - what the script
 ```
 
 Why Terraform, and what it costs: [docs/adr/0007](docs/adr/0007-terraform.md).
+
+---
+
+## Google Cloud (lab 9)
+
+The core of Spry (frontend, API, database) can also run on Google Cloud. `gcp/` is a separate
+Terraform root module with its own state (HCP Terraform workspace `ooad-dymp1/spry-gcp`), so a
+plan there cannot touch AWS. The choices and the trade-offs are in
+[docs/adr/0008](docs/adr/0008-gcp.md).
+
+```
+browser -> Firebase Hosting (CDN, HTTPS)  --/api/**-->  Cloud Run (spry-api, min 0)
+                                                           -> Cloud SQL PostgreSQL 17 (db-f1-micro)
+                                                              password: Secret Manager
+```
+
+**What still runs on AWS:** sign-in (Cognito), the weekly report (EventBridge, SQS, Lambda, S3,
+SES) and the agenda parser (Lambda, Bedrock).
+
+**Deploy** (project ID in `gcp/terraform.tfvars`, logged in with
+`gcloud auth application-default login`, never a service account key):
+
+```bash
+cd gcp
+terraform init && terraform apply -target=google_artifact_registry_repository.backend
+IMAGE=$(terraform output -raw image)
+docker build --platform linux/amd64 --target runtime -t "$IMAGE" ../backend
+gcloud auth configure-docker us-central1-docker.pkg.dev && docker push "$IMAGE"
+terraform apply                                     # Cloud SQL, secret, Cloud Run, Hosting
+(cd ../frontend && VITE_API_URL=https://<project-id>.web.app pnpm build)
+firebase deploy --only hosting --project <project-id>
+```
+
+The API applies the migrations when it starts, so the empty database gets its tables on the
+first request. To bring the AWS data: `pg_dump` from RDS, `pg_restore` through
+`cloud-sql-proxy $(terraform output -raw db_connection_name)`.
+
+**Stop the database** (Cloud SQL never pauses; a stopped instance still bills ~$1.70/month of
+storage):
+
+```bash
+terraform apply -var db_activation_policy=NEVER    # start again with ALWAYS
+terraform destroy                                  # everything from this lab, nothing billed
+```
+
+**Without a Google Cloud account**, run the image exactly as Cloud Run would (`PORT=8080`, the
+runtime target) next to a local PostgreSQL, and the static frontend on :5174:
+
+```bash
+gcp/run-local.sh          # http://localhost:5174, API on http://localhost:8080
+gcp/run-local.sh down
+```
